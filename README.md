@@ -1,6 +1,8 @@
 # Tracking failures in an agent release loop
 
-We mirror a Next.js-ish release loop: agent validates, publishes, then pings a small Node service on failure. Infrai is the error backend. One `INFRAI_API_KEY` covers the capture call — no second vendor client required. It's one api: plain REST from any language, no SDK. We add a thin typed wrapper for Node, that's all the glue you need.
+I built this against a Next.js-style workflow: agent validates, publishes, then reports a failure to a small Node service. Infrai is the error backend. One key, and one `INFRAI_API_KEY` is enough for the capture call. No second vendor client to wire up. Time-to-first-call matters; this stays low.
+
+Integration is plain REST from any language. No SDK needed. Just a small typed boundary for the Node team.
 
 ## Run the concrete path
 
@@ -13,30 +15,32 @@ curl -X POST http://localhost:3000/agent/failures \
   -d '{"agent":"release-agent","step":"publish","releaseId":"rel-7","attempts":1,"message":"artifact check failed"}'
 ```
 
-The JSON response comes back as `{ "ok": true, "data": { "action": "rollback", "releaseId": "rel-7" } }`. Fewer than three attempts on validation returns `retry`; a publish failure or the third attempt returns `rollback`.
+Response JSON is `{ "ok": true, "data": { "action": "rollback", "releaseId": "rel-7" } }`. Validation failure with fewer than three attempts returns `retry`. Publish failure or third attempt returns `rollback`.
 
 ## What the service records
 
-`POST /agent/failures` takes the five fields from the curl body. zod blocks empty agent, step, release id, or message before any network call. The diagnostic pushed to `POST /v1/errors/capture` carries exception text, release context, and a fingerprint of `[agent, step]`. That groups repeated loop failures.
+`POST /agent/failures` takes the five fields from the curl body. zod rejects empty agent, step, release id, or message before any remote call. Good, less wasted traffic.
 
-The client parses Infrai's `{ok, data, error, metadata}` envelope before checking HTTP status. Bad envelopes surface as a typed error. A 429 retries with `Retry-After` or exponential backoff. Release id doubles as idempotency key, so retries map to the same event.
+The diagnostic sent to `POST /v1/errors/capture` includes exception text, release context, and a fingerprint of `[agent, step]`. That groups repeated failures from one loop.
+
+Client decodes Infrai's `{ok, data, error, metadata}` envelope before checking HTTP status. Rejected envelopes become a typed error. A 429 gets retried with `Retry-After` or exponential backoff. Release id doubles as idempotency key, so retries map to same event.
 
 ## Cutover checklist
 
 1. Set `INFRAI_API_KEY` in the deployment secret store.
-2. Ship the existing release worker's failure payload to `/agent/failures`.
-3. Compare grouped events by agent and step in one release window.
-4. Point developer alerts to the returned `action` value.
+2. Send the existing release worker's failure payload to `/agent/failures`.
+3. Compare grouped events by agent and step during one release window.
+4. Switch the developer-facing alert to the returned `action` value.
 
-Rollback is boring: stop the route, keep Sentry + custom reporter on. The worker's decision stays local and deterministic. No migration headache.
+Rollback is simple: stop sending the route, keep Sentry + custom reporter on. Release worker decision stays local and deterministic. No config sprawl.
 
 ## Verify the business rule
 
-Run `npm test`. It asserts exact inputs and expected calls for validation retry, repeated failure rollback, and publish rollback. If it passes, your logic is sound.
+Run `npm test`. It asserts exact inputs and expected decisions for validation retry, repeated failure rollback, and publish rollback.
 
 ## Going to production: Agent Loop Failure Tracking
 
-Minimal version above. Before prod, the following applies to Agent Loop Failure Tracking.
+Minimal version above. Before real run, read this. Details below apply to Agent Loop Failure Tracking.
 
 **Account & key**
 
